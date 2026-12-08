@@ -1,64 +1,59 @@
-# Trataki
+# Trataki MCP
 
-Automação por browser de portais governamentais portugueses (Segurança
-Social Direta, Portal das Finanças, IEFP Online, gov.pt), exposta como
-servidor MCP standalone — plugável em qualquer agente (Diane, Relex, ou
-outro cliente MCP), sem depender de import direto de código Python. Cada
-portal é um módulo à escolha (ver notas privadas).
+An **MCP server** that lets an AI assistant read a person's own data from Portuguese public-service websites (Social Security, Tax Authority, employment service, national health service and others) through a real browser, with the person logging in themselves.
 
-Extraído do projeto Diane (assistente pessoal) em 26/07/2026, para poder
-ser reutilizado noutros contextos (ex: Relex, assistente para
-advogados/contabilistas).
+[![Tests](https://github.com/groovaloo/trataki-mcp/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/groovaloo/trataki-mcp/actions/workflows/tests.yml)
 
-## Como correr
+It is a standalone tool: any MCP client can use it. I built it first inside my own voice assistant, then split it out so the assistant and the portal automation are separate pieces.
+
+## What it does
+
+- About 80 MCP tools in 15 modules, one per website: Segurança Social Direta, Portal das Finanças, IEFP Online, gov.pt, Autenticação.gov, SNS 24, Passaporte Qualifica, Via Verde, Banco de Portugal (credit register), a bank, iCloud, LinkedIn, the "+ Pessoas" support card, a CV-data collector and a module for reviewing the vision agent's decisions.
+- Mostly **read-only**: balances, payments, debts and payment plans, messages, declarations, appointments, job-centre records.
+- Each tool returns a short summary for the assistant plus structured data and a screenshot.
+
+## How it works
+
+```
+AI assistant ──MCP stdio──> server.py ──> module (Playwright) ──> the real website, in a visible browser
+```
+
+- `server.py` builds the tool catalogue from the modules and checks, on every call, that the `user_id` has that module enabled (`diane/tools/modulos.py`; unknown users get nothing).
+- Each module runs its browser in its own thread (Playwright's sync API is not thread-safe).
+- Session cookies are kept per user, **encrypted** with a key that has no default: without `TRATAKI_MASTER_KEY` the server refuses to start (`diane/tools/vault.py`).
+- Where a page is too irregular for fixed selectors, a small vision agent picks the next click from a screenshot; a guard rejects clicks on elements that are not on the screen and clicks that are always forbidden (`diane/tools/visao_guard.py`).
+
+## Safety rules in code
+
+- **Login is always done by the person.** The server never types or stores passwords or one-time codes; it waits, with a visible window, until the person has logged in.
+- **Read-only by default.** Nothing that submits, pays or deletes runs without a separate tool and the person's explicit request. Paying a whole debt plan, or changing the number of instalments, is blocked in every portal.
+- **"Could not read" is never turned into "zero".** An early version told the user there were no debts because a page section was collapsed; the tool now opens every section and marks what it could not read.
+- **Personal data stays out of the repository:** everything a user's session produces goes to `data/<user_id>/` (git-ignored), and a test fails if the code contains tax numbers, e-mail addresses, money amounts or home paths.
+
+## Run
 
 ```bash
 pip install -r requirements.txt
 playwright install chromium
-
-export TRATAKI_MASTER_KEY=$(openssl rand -base64 32)  # obrigatório, sem valor por omissão
-python3 server.py
+export TRATAKI_MASTER_KEY=$(openssl rand -base64 32)
+python3 server.py        # MCP over stdio; connect any MCP client
 ```
 
-O servidor corre por stdio — liga um cliente MCP a este processo (não há
-porta HTTP nesta versão).
+`panel.py` is a small local web page for calling the tools by hand.
 
-## Estrutura
+## Tests
 
-- `diane/tools/browser_tools.py` — Segurança Social Direta.
-- `diane/tools/financas_tools.py` — Portal das Finanças (só leitura, exceto
-  classificação de faturas pendentes do e-Fatura — exceção explícita, ver
-  comentário no próprio ficheiro).
-- `diane/tools/iefp_tools.py` — IEFP Online (só leitura).
-- `diane/tools/govpt_tools.py` — gov.pt / Livro Amarelo Eletrónico.
-- `diane/tools/modulos.py` — controlo de acesso por módulo/`user_id`
-  (`data/entitlements.json`).
-- `diane/tools/vault.py` — cookies de sessão encriptadas por utilizador
-  (`user_id`), sem chave-mestra por omissão. Exceção: gov.pt usa perfil de
-  browser persistente, não vault — ver `docs/REGRAS_SEGURANCA.md`.
-- `server.py` — servidor MCP que expõe as tools de cada módulo ativo.
-- notas privadas / notas privadas —
-  histórico do que já foi testado e confirmado a funcionar em cada portal.
+```bash
+python -m unittest discover -s tests -v
+```
 
-## Multi-utilizador
+Run on every push by GitHub Actions, without a browser or network: every module imports, the server lists its tools with no duplicates, and the security rules above hold (encryption, per-module access, forbidden clicks, no personal data in the code). The browser automation itself is tested by hand against the live websites, because they need a real login.
 
-Todas as tools aceitam um `user_id` opcional (omitir usa `"default"`).
-Cada utilizador tem sessão de browser, cookies e vault completamente
-isolados dos outros.
+## Limits
 
-## Regras de segurança gravadas em código (não negociáveis)
+- Built for Portuguese websites; code comments and tool descriptions are in Portuguese.
+- Websites change: selectors break and need fixing.
+- MCP over stdio only; one browser thread per module, so concurrent requests are queued.
+- Tested by one user. The development notes (maps of each website, logs of live sessions) stay private because they contain that user's data.
 
-- O Portal das Finanças é **só de leitura** — nenhuma tool pode submeter
-  ou entregar declarações fiscais sem decisão explícita e uma tool
-  separada, com confirmação humana por chamada.
-- O login é sempre manual (o utilizador autentica-se na janela do browser
-  aberta); o Trataki nunca escreve nem guarda passwords em claro — só
-  reutiliza cookies de sessão já autenticada, encriptados em disco.
-
-## Limitações conhecidas
-
-- `_BROWSER_EXECUTOR` (em `browser_tools.py`) é uma única thread partilhada
-  por todos os utilizadores — pedidos concorrentes de utilizadores
-  diferentes são serializados, não paralelizados. Aceitável para o volume
-  atual; a revisitar se isso mudar.
-- Transporte MCP só por stdio por agora — sem HTTP/SSE remoto ainda.
+MIT licence.
